@@ -14,9 +14,9 @@ In Discord, share the display containing the overlay. Sharing an individual game
 
 ## Controls
 
-Right-click the tray icon to change the display, corner or scale, or to exit. Clear **Keyboard and arrows** to switch to a small game pad with movement keys and mouse buttons. Settings reset on exit.
+Right-click the tray icon to change the display, corner or scale, or to exit. Clear **Keyboard and arrows** to switch to a small gaming layout with movement keys and mouse buttons. Settings reset on exit.
 
-The default layout shows the main ANSI keyboard, Esc, arrow keys and three mouse buttons. Letter and punctuation labels follow the foreground window's keyboard layout. The highlighted movement positions stay fixed when the language changes. Labels show unmodified keys, independent of Shift and Caps Lock. The overlay uses Windows Raw Input for the main keyboard and polls button states for the mouse and small layout.
+The default layout shows the main ANSI keyboard, Esc, arrow keys and three mouse buttons. The middle mouse button shows an up or down arrow for 220 ms after a wheel step. Clicking the wheel lights the button independently. Letter and punctuation labels follow the foreground window's keyboard layout. The highlighted movement positions stay fixed when the language changes. Labels show unmodified keys, independent of Shift and Caps Lock. The overlay uses Windows Raw Input for the main keyboard and polls button states for the mouse and small layout.
 
 ## Build
 

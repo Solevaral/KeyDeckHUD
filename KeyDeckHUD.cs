@@ -83,7 +83,7 @@ class KeyDeckHUD : Form
         foreach (string item in names.Split())
         {
             string[] a = item.Split(':');
-            float w = a.Length > 1 ? int.Parse(a[1]) / 4f : 1, h = a.Length > 2 ? 2 : 1;
+            float w = a.Length > 1 ? int.Parse(a[1]) / 4f : 1, h = a.Length > 2 ? int.Parse(a[2]) / 4f : 1;
             caps.Add(new Cap { code = code++, label = a[0],
                                box = new RectangleF(2 + x * 32, 2 + y * 32, w * 32 - 4, h * 32 - 4) });
             x += w;
@@ -127,7 +127,7 @@ class KeyDeckHUD : Form
         foreach (var c in caps)
         {
             symbols[c.code] = c.label;
-            if (c.code >= 58 || c.label.Length != 1)
+            if (c.code == 14 || c.code >= 58 || c.label.Length != 1)
                 continue;
             var result = new System.Text.StringBuilder(8);
             uint scan = (uint)c.code, vk = MapVirtualKeyEx(scan, 1, layout);
@@ -137,8 +137,9 @@ class KeyDeckHUD : Form
     }
     void LayoutKeys()
     {
-        Row(0, 0, 41, "~");
-        Row(1, 0, 2, "1 2 3 4 5 6 7 8 9 0 - = Back:8");
+        Row(0, 0, 1, "Esc");
+        Row(1, 0, 41, "~");
+        Row(2, 0, 2, "1 2 3 4 5 6 7 8 9 0 - = ⌫");
         Row(0, 1, 15, "Tab:6 Q W E R T Y U I O P [ ]");
         Row(13.5f, 1, 43, @"\:6");
         Row(0, 2, 58, "Caps:7");
@@ -156,8 +157,8 @@ class KeyDeckHUD : Form
         Row(15.625f, 4, 203, "←");
         Row(16.625f, 4, 208, "↓");
         Row(17.625f, 4, 205, "→");
-        Row(15.25f, 0, 256, "LMB:5:2 MMB:5:2 RMB:5:2");
-        Row(15.25f, 2, 1, "Esc:15");
+        Row(15.25f, 0, 256, "LMB:5:11 MMB:5:11 RMB:5:11");
+
         var check = new System.Collections.Generic.HashSet<int>();
         foreach (var c in caps)
             if (!check.Add(c.code))
@@ -165,34 +166,61 @@ class KeyDeckHUD : Form
         if (check.Count != 69)
             throw new Exception(check.Count.ToString());
     }
+    readonly IntPtr rawBuffer = Marshal.AllocHGlobal(64);
+    int wheel, wheelTick;
+    void TrackWheel(short delta, int now)
+    {
+        if (delta == 0)
+            return;
+        wheelTick = now;
+        int direction = Math.Sign(delta);
+        if (wheel != direction)
+        {
+            wheel = direction;
+            dirty = true;
+        }
+    }
+    void ExpireScroll(int now)
+    {
+        if (wheel != 0 && unchecked((uint)(now - wheelTick)) >= 220)
+        {
+            wheel = 0;
+            dirty = true;
+        }
+    }
     void Raw(IntPtr handle)
     {
         uint size = 64, header = (uint)(8 + 2 * IntPtr.Size);
-        IntPtr buf = Marshal.AllocHGlobal(64);
-        try
+        IntPtr buf = rawBuffer;
+        uint received = GetRawInputData(handle, 0x10000003, buf, ref size, header);
+        if (received > 64 || received < header + 16)
+            return;
+        int type = Marshal.ReadInt32(buf);
+        if (type == 0)
         {
-            if (GetRawInputData(handle, 0x10000003, buf, ref size, header) > 64 || Marshal.ReadInt32(buf) != 1)
-                return;
-            int off = (int)header, k = Marshal.ReadInt16(buf, off), flags = Marshal.ReadInt16(buf, off + 2),
-                vk = Marshal.ReadInt16(buf, off + 6);
-            if (vk == 255 || k < 1 || k > 127)
-                return;
-            k = vk == 19 ? 255 : vk == 144 ? 69 : vk == 44 ? 183 : k + ((flags & 2) != 0 ? 128 : 0);
-            active[k] = (flags & 1) == 0 && k != 255 && k != 183;
-            if ((flags & 1) == 0 || k == 183)
-            {
-                time[k] = Environment.TickCount;
-                if (!lit[k])
-                    dirty = lit[k] = true;
-            }
+            // RAWMOUSE stores the signed wheel delta immediately after the button flags.
+            if ((Marshal.ReadInt16(buf, (int)header + 4) & 0x400) != 0)
+                TrackWheel(Marshal.ReadInt16(buf, (int)header + 6), Environment.TickCount);
+            return;
         }
-        finally
+        if (type != 1 || !full)
+            return;
+        int off = (int)header, k = Marshal.ReadInt16(buf, off), flags = Marshal.ReadInt16(buf, off + 2),
+            vk = Marshal.ReadInt16(buf, off + 6);
+        if (vk == 255 || k < 1 || k > 127)
+            return;
+        k = vk == 19 ? 255 : vk == 144 ? 69 : vk == 44 ? 183 : k + ((flags & 2) != 0 ? 128 : 0);
+        active[k] = (flags & 1) == 0 && k != 255 && k != 183;
+        if ((flags & 1) == 0 || k == 183)
         {
-            Marshal.FreeHGlobal(buf);
+            time[k] = Environment.TickCount;
+            if (!lit[k])
+                dirty = lit[k] = true;
         }
     }
     void ClearKeys()
     {
+        wheel = 0;
         Array.Clear(active, 0, 260);
         Array.Clear(lit, 0, 260);
     }
@@ -267,7 +295,23 @@ class KeyDeckHUD : Form
                 {
                     g.FillPath(fill, shape);
                     g.DrawPath(edge, shape);
-                    g.DrawString(symbols[c.code] ?? c.label, font, ink, c.box, fmt);
+                    if (c.code == 257)
+                    {
+                        var label = c.box;
+                        label.Y -= 15;
+                        g.DrawString("MMB", font, ink, label, fmt);
+                        label.Y += 30;
+                        using (var arrowFont = new Font("Segoe UI", 22, FontStyle.Bold, GraphicsUnit.Pixel)) using (
+                            var wheelInk = new SolidBrush(down         ? Color.Black
+                                                          : wheel != 0 ? mint
+                                                                       : Color.FromArgb(164, 178, 200)))
+                            g.DrawString(wheel > 0   ? "↑"
+                                         : wheel < 0 ? "↓"
+                                                     : "↕",
+                                         arrowFont, wheelInk, label, fmt);
+                    }
+                    else
+                        g.DrawString(symbols[c.code] ?? c.label, font, ink, c.box, fmt);
                 }
             }
         }
@@ -287,8 +331,9 @@ class KeyDeckHUD : Form
     protected override void OnLoad(EventArgs e)
     {
         base.OnLoad(e);
-        if (!RegisterRawInputDevices(new Device[] { new Device { page = 1, usage = 6, flags = 256, target = Handle } },
-                                     1, (uint)Marshal.SizeOf(typeof(Device))))
+        if (!RegisterRawInputDevices(new Device[] { new Device { page = 1, usage = 6, flags = 256, target = Handle },
+                                                    new Device { page = 1, usage = 2, flags = 256, target = Handle } },
+                                     2, (uint)Marshal.SizeOf(typeof(Device))))
             full = false;
         hot = RegisterHotKey(Handle, 1, 0x4003, 0x79);
         var menu = new ContextMenuStrip();
@@ -383,7 +428,7 @@ class KeyDeckHUD : Form
     }
     protected override void WndProc(ref Message m)
     {
-        if (m.Msg == 255 && full && !paused)
+        if (m.Msg == 255 && !paused && !Disposing && !IsDisposed)
             Raw(m.LParam);
         if (m.Msg == 0x312 && m.WParam.ToInt32() == 1)
         {
@@ -395,6 +440,8 @@ class KeyDeckHUD : Form
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         timer.Dispose();
+        paused = true;
+        Marshal.FreeHGlobal(rawBuffer);
         icon.Visible = false;
         icon.Dispose();
         if (hot)
@@ -405,6 +452,7 @@ class KeyDeckHUD : Form
     {
         int now = Environment.TickCount, next = 0;
         RefreshLayout(now);
+        ExpireScroll(now);
         if (full)
             Poll(now);
         else
@@ -481,7 +529,8 @@ class KeyDeckHUD : Form
                                                                                        .White)) using (var font =
                                                                                                            new Font(
                                                                                                                "Segoe" +
-                                                                                                               " UI",
+                                                                                                                   " " +
+                                                                                                                   "UI",
                                                                                                                labels[i].Length ==
                                                                                                                        1
                                                                                                                    ? 19
@@ -508,6 +557,12 @@ class KeyDeckHUD : Form
                             g.ResetClip();
                         }
                         r.Y += 18;
+                    }
+                    if (i == 8 && wheel != 0)
+                    {
+                        var tip = r;
+                        tip.Y -= 52;
+                        g.DrawString(wheel > 0 ? "↑" : "↓", font, ink, tip, fmt);
                     }
                     g.DrawString(symbols[gameCodes[i]] ?? labels[i], font, ink, r, fmt);
                 }
@@ -548,6 +603,15 @@ class KeyDeckHUD : Form
             {
                 var layouts = new IntPtr[64];
                 int n = GetKeyboardLayoutList(layouts.Length, layouts);
+                f.TrackWheel(-120, 0);
+                if (f.wheel != -1)
+                    throw new Exception("Wheel down");
+                f.ExpireScroll(220);
+                if (f.wheel != 0)
+                    throw new Exception("Wheel timeout");
+                f.TrackWheel(120, 250);
+                if (f.wheel != 1)
+                    throw new Exception("Wheel up");
                 f.lit[17] = f.lit[32] = f.lit[256] = true;
                 for (int i = 0; i < n; i++)
                 {
@@ -566,4 +630,3 @@ class KeyDeckHUD : Form
         }
     }
 }
-
