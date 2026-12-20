@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -6,7 +6,7 @@ using System.Windows.Forms;
 using System.Runtime.InteropServices;
 using System.Threading;
 
-class KeyDeckHUD : Form
+partial class KeyDeckHUD : Form
 {
     [DllImport("user32.dll")]
     static extern bool SetProcessDPIAware();
@@ -343,50 +343,11 @@ class KeyDeckHUD : Form
             Toggle();
         };
         menu.Items.Add(toggle);
-        var mode = new ToolStripMenuItem("Keyboard and arrows") { Checked = full, CheckOnClick = true, Enabled = full };
-        mode.Click += delegate
-        {
-            full = mode.Checked;
-            ClearKeys();
-            mask = held = 0;
-            Status();
-            PaintDeck();
-        };
-        menu.Items.Add(mode);
-        var screens = new ToolStripMenuItem("Display");
-        var all = Screen.AllScreens;
-        for (int i = 0; i < all.Length; i++)
-        {
-            int j = i;
-            if (all[i].Primary)
-                monitor = i;
-            screens.DropDownItems.Add((i + 1) + (all[i].Primary ? " • primary" : ""), null, delegate {
-                monitor = j;
-                PaintDeck();
-            });
-        }
-        menu.Items.Add(screens);
-        var corners = new ToolStripMenuItem("Position");
-        string[] names = { "Top left", "Top right", "Bottom left", "Bottom right" };
-        for (int i = 0; i < 4; i++)
-        {
-            int j = i;
-            corners.DropDownItems.Add(names[i], null, delegate {
-                corner = j;
-                PaintDeck();
-            });
-        }
-        menu.Items.Add(corners);
-        var sizes = new ToolStripMenuItem("Size");
-        foreach (int n in new int[] { 75, 100, 125, 150, 200 })
-        {
-            int j = n;
-            sizes.DropDownItems.Add(j + "%", null, delegate {
-                scale = j / 100f;
-                PaintDeck();
-            });
-        }
-        menu.Items.Add(sizes);
+        LoadBoard();
+        PositionMenu(menu);
+        AddKeyboardMenu(menu);
+        menu.Items.Add("Keyboard settings...", null, delegate { ShowBoard(); });
+        AddVoiceMenu(menu);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit", null, delegate { Close(); });
         icon.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
@@ -399,6 +360,11 @@ class KeyDeckHUD : Form
         RefreshLayout(Environment.TickCount);
         Status();
         PaintDeck();
+        if (!keyboardEnabled)
+            BeginInvoke(new Action(delegate {
+                if (!keyboardEnabled)
+                    Hide();
+            }));
         timer.Interval = 15;
         timer.Tick += TickKeys;
         timer.Start();
@@ -406,12 +372,16 @@ class KeyDeckHUD : Form
     void Status()
     {
         toggle.Text = (paused ? "Show" : "Hide and pause") + (hot ? "    Ctrl+Alt+F10" : "");
-        icon.Text = "KeyDeckHUD • " + (paused ? "Paused" : (full ? "Keyboard and arrows" : "Game keys"));
+        icon.Text = "KeyDeckHUD • " + (paused             ? "Paused"
+                                       : !keyboardEnabled ? "Keyboard hidden"
+                                                          : (full ? "Keyboard and arrows" : "Game keys"));
     }
     void Toggle()
     {
         ClearKeys();
+        Drop();
         paused = !paused;
+        SyncVoice();
         held = mask = 0;
         Status();
         if (paused)
@@ -421,14 +391,17 @@ class KeyDeckHUD : Form
         }
         else
         {
-            PaintDeck();
-            Show();
+            if (keyboardEnabled)
+            {
+                PaintDeck();
+                Show();
+            }
             timer.Start();
         }
     }
     protected override void WndProc(ref Message m)
     {
-        if (m.Msg == 255 && !paused && !Disposing && !IsDisposed)
+        if (m.Msg == 255 && keyboardEnabled && !paused && !Disposing && !IsDisposed)
             Raw(m.LParam);
         if (m.Msg == 0x312 && m.WParam.ToInt32() == 1)
         {
@@ -440,6 +413,9 @@ class KeyDeckHUD : Form
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         timer.Dispose();
+        if (board != null && !board.IsDisposed)
+            board.Close();
+        CloseVoice();
         paused = true;
         Marshal.FreeHGlobal(rawBuffer);
         icon.Visible = false;
@@ -451,35 +427,43 @@ class KeyDeckHUD : Form
     void TickKeys(object sender, EventArgs e)
     {
         int now = Environment.TickCount, next = 0;
-        RefreshLayout(now);
-        ExpireScroll(now);
-        if (full)
-            Poll(now);
-        else
+        if (mic != null)
+            DrawPet();
+        if (keyboardEnabled)
         {
-            for (int i = 0; i < keys.Length; i++)
+            RefreshLayout(now);
+            ExpireScroll(now);
+            if (full)
+                Poll(now);
+            else
             {
-                int bit = 1 << i;
-                if (GetAsyncKeyState(keys[i]) < 0)
+                for (int i = 0; i < keys.Length; i++)
                 {
-                    last[i] = now;
-                    held |= bit;
+                    int bit = 1 << i;
+                    if (GetAsyncKeyState(keys[i]) < 0)
+                    {
+                        last[i] = now;
+                        held |= bit;
+                    }
+                    else if (unchecked((uint)(now - last[i])) > 95)
+                        held &= ~bit;
+                    next |= held & bit;
                 }
-                else if (unchecked((uint)(now - last[i])) > 95)
-                    held &= ~bit;
-                next |= held & bit;
-            }
-            if (dirty || mask != next)
-            {
-                dirty = false;
-                mask = next;
-                PaintDeck();
+                if (dirty || mask != next)
+                {
+                    dirty = false;
+                    mask = next;
+                    PaintDeck();
+                }
             }
         }
         if (unchecked((uint)(now - prevTick)) > 1500)
         {
             prevTick = now;
-            SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 19);
+            if (pet != null && pet.Visible)
+                SetWindowPos(pet.Handle, new IntPtr(-1), 0, 0, 0, 0, 19);
+            if (keyboardEnabled)
+                SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 19);
         }
     }
     static GraphicsPath Round(RectangleF r, float d)
@@ -572,25 +556,33 @@ class KeyDeckHUD : Form
     }
     void PaintDeck()
     {
+        if (!keyboardEnabled || paused)
+            return;
         using (var b = Render())
         {
             var screens = Screen.AllScreens;
             var area = screens[Math.Min(monitor, screens.Length - 1)].WorkingArea;
             Point pos = new Point((corner & 1) == 0 ? area.Left + 22 : area.Right - b.Width - 22,
-                                  corner < 2 ? area.Top + 22 : area.Bottom - b.Height - 22),
-                  zero = Point.Empty;
-            Size size = b.Size;
-            var blend = new Blend { alpha = 255, format = 1 };
-            var dc = CreateCompatibleDC(IntPtr.Zero);
-            var hb = b.GetHbitmap(Color.FromArgb(0));
-            var old = SelectObject(dc, hb);
-            bool ok = UpdateLayeredWindow(Handle, IntPtr.Zero, ref pos, ref size, dc, ref zero, 0, ref blend, 2);
-            SelectObject(dc, old);
-            DeleteObject(hb);
-            DeleteDC(dc);
-            if (!ok)
+                                  corner < 2 ? area.Top + 22 : area.Bottom - b.Height - 22);
+            if (boardPoint.HasValue)
+                pos = dragging == this ? boardPoint.Value : Fit(boardPoint.Value, b.Size);
+            if (!Present(Handle, b, pos))
                 Close();
         }
+    }
+    static bool Present(IntPtr handle, Bitmap b, Point pos)
+    {
+        Point zero = Point.Empty;
+        Size size = b.Size;
+        var blend = new Blend { alpha = 255, format = 1 };
+        var dc = CreateCompatibleDC(IntPtr.Zero);
+        var hb = b.GetHbitmap(Color.FromArgb(0));
+        var old = SelectObject(dc, hb);
+        bool ok = UpdateLayeredWindow(handle, IntPtr.Zero, ref pos, ref size, dc, ref zero, 0, ref blend, 2);
+        SelectObject(dc, old);
+        DeleteObject(hb);
+        DeleteDC(dc);
+        return ok;
     }
     [STAThread]
     static void Main(string[] args)
